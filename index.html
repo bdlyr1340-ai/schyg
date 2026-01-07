@@ -1,0 +1,806 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b0f14" />
+  <title>CapFlip (Phase 1)</title>
+
+  <!--
+    ==========================================================
+    CapFlip — Single-File Starter (Phase 1: Architectural Plan)
+    ==========================================================
+    هذا الملف (index.html) عبارة عن "Skeleton" جاهز يشتغل مباشرة
+    بدون أي ملفات إضافية. هدفه: تثبيت الأساس المعماري + UI Skeleton.
+
+    ملاحظات مهمة:
+    - التقنيات الأساسية موجودة كبنية: HTML/CSS/JS + Canvas + Storage stubs
+    - FFmpeg.wasm + WebAudio + Timeline Engine سيتم بناؤها لاحقاً (مراحل لاحقة)
+    - Service Worker داخل ملف واحد غير مضمون بكل المتصفحات (قيود أمنية).
+      لذلك نحاول تسجيله عبر Blob، وإذا فشل لن يتوقف التطبيق.
+
+    ----------------------------------------------------------
+    هيكل المشروع المقترح لاحقاً (عند التحويل لمشروع متعدد الملفات):
+    capflip/
+    ├─ public/ (manifest + sw + icons)
+    ├─ src/
+    │  ├─ app/ (shell, router, store)
+    │  ├─ ui/ (components + gestures)
+    │  ├─ core/ (timeline/render/audio/video)
+    │  ├─ storage/ (IndexedDB repo)
+    │  └─ workers/ (ffmpeg.worker.js)
+    ----------------------------------------------------------
+  -->
+
+  <style>
+    /* =========================
+       Design Tokens (Phase 1)
+       ========================= */
+    :root{
+      --bg:#0b0f14;
+      --panel:#121822;
+      --panel2:#0f1520;
+      --text:#e8eef7;
+      --muted:#9aa7b8;
+      --border:rgba(255,255,255,.10);
+      --shadow: 0 10px 30px rgba(0,0,0,.25);
+
+      --radius:14px;
+      --gap:10px;
+
+      --topbar-h:54px;
+      --timeline-h:140px;
+
+      --safe-top: env(safe-area-inset-top);
+      --safe-bottom: env(safe-area-inset-bottom);
+
+      color-scheme: dark;
+    }
+
+    [data-theme="light"]{
+      --bg:#f6f7fb;
+      --panel:#ffffff;
+      --panel2:#f1f3f8;
+      --text:#0b0f14;
+      --muted:#4b5a6b;
+      --border:rgba(10,15,20,.12);
+      --shadow: 0 10px 30px rgba(0,0,0,.08);
+
+      color-scheme: light;
+    }
+
+    /* =========================
+       Base
+       ========================= */
+    *{ box-sizing:border-box; }
+    html,body{ height:100%; }
+    body{
+      margin:0;
+      background:var(--bg);
+      color:var(--text);
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+      overflow:hidden; /* Mobile-app feel */
+      touch-action: manipulation; /* touch-friendly default */
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    /* Safe area wrapper */
+    .safe-area{
+      height:100%;
+      padding-top: var(--safe-top);
+      padding-bottom: var(--safe-bottom);
+      display:grid;
+      grid-template-rows: var(--topbar-h) 1fr var(--timeline-h);
+    }
+
+    /* =========================
+       Topbar
+       ========================= */
+    top-bar{
+      display:block;
+      background:var(--panel);
+      border-bottom:1px solid var(--border);
+      box-shadow: var(--shadow);
+      z-index: 5;
+    }
+    .topbar__inner{
+      height:var(--topbar-h);
+      display:flex;
+      align-items:center;
+      gap:var(--gap);
+      padding:0 12px;
+    }
+    .topbar__title{
+      flex:1;
+      text-align:center;
+      font-weight:700;
+      letter-spacing:.2px;
+      white-space:nowrap;
+      overflow:hidden;
+      text-overflow:ellipsis;
+    }
+    .topbar__meta{
+      font-size:12px;
+      color:var(--muted);
+      margin-top:2px;
+      text-align:center;
+    }
+    .topbar__center{
+      flex:1;
+      display:flex;
+      flex-direction:column;
+      min-width: 0;
+    }
+
+    /* =========================
+       Workspace
+       ========================= */
+    .workspace{
+      display:grid;
+      grid-template-columns: 72px 1fr 0px; /* right panel reserved for later */
+      gap:var(--gap);
+      padding:var(--gap);
+      min-height: 0;
+    }
+
+    tool-box{
+      display:block;
+      background:var(--panel);
+      border:1px solid var(--border);
+      border-radius:var(--radius);
+      padding:8px;
+      box-shadow: var(--shadow);
+    }
+    .toolbox__group{
+      display:flex;
+      flex-direction:column;
+      gap:8px;
+    }
+    .tool{
+      height:44px;
+      border-radius:12px;
+      border:1px solid var(--border);
+      background: rgba(255,255,255,.05);
+      color: var(--text);
+      display:grid;
+      place-items:center;
+      font-size:18px;
+      user-select:none;
+    }
+    .tool:active{ transform: translateY(1px); }
+
+    canvas-stage{
+      display:block;
+      min-height: 0;
+    }
+    .stage{
+      height:100%;
+      background: var(--panel);
+      border:1px solid var(--border);
+      border-radius:var(--radius);
+      overflow:hidden;
+      box-shadow: var(--shadow);
+      display:grid;
+      place-items:center;
+      position:relative;
+      min-height: 0;
+    }
+    canvas.stage__canvas{
+      width:100%;
+      height:100%;
+      background: var(--panel2);
+      display:block;
+      touch-action:none; /* لاحقاً: pan/zoom/draw */
+    }
+
+    .stage__hint{
+      position:absolute;
+      bottom:10px;
+      left:10px;
+      right:10px;
+      padding:10px 12px;
+      border-radius:12px;
+      border:1px solid var(--border);
+      background: rgba(0,0,0,.25);
+      color: var(--muted);
+      font-size:12px;
+      line-height:1.5;
+      backdrop-filter: blur(6px);
+      pointer-events:none;
+    }
+
+    /* =========================
+       Timeline (Phase 1 skeleton)
+       ========================= */
+    time-line{
+      display:block;
+      background:var(--panel);
+      border-top:1px solid var(--border);
+      box-shadow: var(--shadow);
+      z-index: 4;
+    }
+    .timeline__inner{
+      height: var(--timeline-h);
+      display:grid;
+      grid-template-columns: 120px 1fr 120px;
+      gap: var(--gap);
+      padding: 10px;
+      min-height: 0;
+    }
+    .timeline__box{
+      border:1px solid var(--border);
+      border-radius: var(--radius);
+      background: rgba(255,255,255,.03);
+      padding:10px;
+      display:flex;
+      flex-direction:column;
+      gap:8px;
+      min-width: 0;
+      min-height: 0;
+    }
+    .timeline__center{
+      position:relative;
+      overflow:hidden;
+      min-height: 0;
+    }
+    .scrub{
+      position:absolute;
+      top:0; bottom:0;
+      width:2px;
+      background: rgba(255,255,255,.35);
+      left: 40%;
+    }
+    .ticks{
+      position:absolute;
+      inset:0;
+      opacity:.5;
+      background-image: linear-gradient(to right, rgba(255,255,255,.10) 1px, transparent 1px);
+      background-size: 24px 100%;
+    }
+    .label{
+      font-size:12px;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow:hidden;
+      text-overflow:ellipsis;
+    }
+    .value{
+      font-size:14px;
+      font-weight:700;
+    }
+
+    /* =========================
+       Buttons
+       ========================= */
+    .btn{
+      height:38px;
+      padding:0 12px;
+      border-radius:12px;
+      border:1px solid var(--border);
+      background: rgba(255,255,255,.06);
+      color: var(--text);
+      font-weight:600;
+      user-select:none;
+    }
+    .btn:active{ transform: translateY(1px); }
+    .btn.icon{
+      width:40px;
+      padding:0;
+      display:grid;
+      place-items:center;
+    }
+
+    /* =========================
+       Responsive (phone-first)
+       ========================= */
+    @media (max-width: 520px){
+      .workspace{
+        grid-template-columns: 62px 1fr 0px;
+      }
+      .timeline__inner{
+        grid-template-columns: 110px 1fr 110px;
+      }
+      .topbar__inner{
+        padding: 0 10px;
+      }
+    }
+  </style>
+</head>
+
+<body>
+  <div class="safe-area" id="appRoot">
+    <top-bar></top-bar>
+    <main class="workspace">
+      <tool-box></tool-box>
+      <canvas-stage></canvas-stage>
+      <div class="right-panel" aria-hidden="true"></div>
+    </main>
+    <time-line></time-line>
+  </div>
+
+  <script>
+    /******************************************************************
+     * Phase 1 — Architectural Core (Single-file)
+     * - EventBus: قناة أحداث بسيطة
+     * - Store: حالة مركزية خفيفة (بدون مكتبات)
+     * - UI Components: Web Components (TopBar/Toolbox/CanvasStage/Timeline)
+     * - Storage Stubs: LocalStorage + IndexedDB wrapper (جاهز للتوسع)
+     * - SW attempt: محاولة تسجيل Service Worker عبر Blob (قد تفشل)
+     ******************************************************************/
+
+    /* =========================
+       Utils: Event Bus
+       ========================= */
+    function createEventBus(){
+      const map = new Map();
+      return {
+        on(event, handler){
+          if(!map.has(event)) map.set(event, new Set());
+          map.get(event).add(handler);
+          return () => map.get(event)?.delete(handler);
+        },
+        emit(event, payload){
+          map.get(event)?.forEach(h => h(payload));
+        }
+      };
+    }
+
+    /* =========================
+       Store (Phase 1 minimal)
+       ========================= */
+    function createStore(){
+      const bus = createEventBus();
+
+      const state = {
+        ui: {
+          theme: loadTheme(), // "dark" | "light"
+        },
+        project: {
+          id: null,
+          name: "Untitled",
+        },
+        timeline: {
+          fps: 12,
+          currentTimeMs: 0,
+          isPlaying: false,
+        }
+      };
+
+      function getState(){ return structuredClone(state); }
+
+      function setState(patch){
+        // دمج سطحي بسيط للمرحلة 1
+        Object.assign(state, patch);
+        bus.emit("state:change", getState());
+      }
+
+      function subscribe(fn){ return bus.on("state:change", fn); }
+
+      // أحداث UI قياسية (مبدئية)
+      bus.on("ui:newProject", () => {
+        state.project = { id: cryptoRandomId(), name: "Untitled" };
+        state.timeline.currentTimeMs = 0;
+        bus.emit("toast", "تم إنشاء مشروع جديد (Phase 1).");
+        bus.emit("state:change", getState());
+      });
+
+      bus.on("ui:toggleTheme", () => {
+        state.ui.theme = (state.ui.theme === "dark") ? "light" : "dark";
+        saveTheme(state.ui.theme);
+        applyTheme(state.ui.theme);
+        bus.emit("state:change", getState());
+      });
+
+      bus.on("ui:export", () => {
+        bus.emit("toast", "التصدير سيُنفذ في مرحلة 9 باستخدام FFmpeg.wasm داخل Worker.");
+      });
+
+      return { bus, getState, setState, subscribe };
+    }
+
+    function cryptoRandomId(){
+      // ID صغير مناسب كبداية
+      return (crypto?.getRandomValues)
+        ? Array.from(crypto.getRandomValues(new Uint8Array(8))).map(b=>b.toString(16).padStart(2,"0")).join("")
+        : String(Date.now());
+    }
+
+    /* =========================
+       Theme persistence
+       ========================= */
+    const THEME_KEY = "capflip_theme_v1";
+    function loadTheme(){
+      const t = localStorage.getItem(THEME_KEY);
+      return (t === "light" || t === "dark") ? t : "dark";
+    }
+    function saveTheme(t){ localStorage.setItem(THEME_KEY, t); }
+    function applyTheme(t){
+      document.documentElement.setAttribute("data-theme", t);
+      document.querySelector('meta[name="theme-color"]')
+        ?.setAttribute("content", t === "dark" ? "#0b0f14" : "#f6f7fb");
+    }
+
+    /* =========================
+       IndexedDB stub (Phase 1)
+       - جاهز لمراحل المشاريع/الحفظ
+       ========================= */
+    const IDB = (() => {
+      const DB_NAME = "capflip_db_v1";
+      const DB_VERSION = 1;
+
+      function open(){
+        return new Promise((resolve, reject) => {
+          const req = indexedDB.open(DB_NAME, DB_VERSION);
+
+          req.onupgradeneeded = () => {
+            const db = req.result;
+
+            // مشاريع: metadata فقط حالياً
+            if(!db.objectStoreNames.contains("projects")){
+              const store = db.createObjectStore("projects", { keyPath: "id" });
+              store.createIndex("updatedAt", "updatedAt", { unique:false });
+            }
+          };
+
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => reject(req.error);
+        });
+      }
+
+      async function put(storeName, value){
+        const db = await open();
+        return new Promise((resolve, reject) => {
+          const tx = db.transaction(storeName, "readwrite");
+          tx.objectStore(storeName).put(value);
+          tx.oncomplete = () => resolve(true);
+          tx.onerror = () => reject(tx.error);
+        });
+      }
+
+      async function get(storeName, key){
+        const db = await open();
+        return new Promise((resolve, reject) => {
+          const tx = db.transaction(storeName, "readonly");
+          const req = tx.objectStore(storeName).get(key);
+          req.onsuccess = () => resolve(req.result || null);
+          req.onerror = () => reject(req.error);
+        });
+      }
+
+      async function listProjects(limit = 20){
+        const db = await open();
+        return new Promise((resolve, reject) => {
+          const tx = db.transaction("projects", "readonly");
+          const idx = tx.objectStore("projects").index("updatedAt");
+          const req = idx.openCursor(null, "prev");
+
+          const out = [];
+          req.onsuccess = () => {
+            const cur = req.result;
+            if(cur && out.length < limit){
+              out.push(cur.value);
+              cur.continue();
+            } else {
+              resolve(out);
+            }
+          };
+          req.onerror = () => reject(req.error);
+        });
+      }
+
+      return { put, get, listProjects };
+    })();
+
+    /* =========================
+       Components (Web Components)
+       ========================= */
+    const store = createStore();
+    applyTheme(store.getState().ui.theme);
+
+    class TopBar extends HTMLElement {
+      connectedCallback(){
+        this.render();
+        this._unsub = store.subscribe(() => this.render());
+      }
+      disconnectedCallback(){ this._unsub?.(); }
+
+      render(){
+        const s = store.getState();
+        this.innerHTML = `
+          <div class="topbar__inner">
+            <button class="btn" id="btnNew">مشروع</button>
+
+            <div class="topbar__center">
+              <div class="topbar__title">CapFlip</div>
+              <div class="topbar__meta">${escapeHtml(s.project.name)} • FPS ${s.timeline.fps}</div>
+            </div>
+
+            <button class="btn icon" id="btnTheme" title="الوضع الليلي/النهاري">🌓</button>
+            <button class="btn" id="btnExport">تصدير</button>
+          </div>
+        `;
+
+        this.querySelector("#btnNew").onclick = () => store.bus.emit("ui:newProject");
+        this.querySelector("#btnTheme").onclick = () => store.bus.emit("ui:toggleTheme");
+        this.querySelector("#btnExport").onclick = () => store.bus.emit("ui:export");
+      }
+    }
+    customElements.define("top-bar", TopBar);
+
+    class ToolBox extends HTMLElement {
+      connectedCallback(){
+        this.innerHTML = `
+          <div class="toolbox__group" aria-label="Tools">
+            <div class="tool" title="Draw (Phase 5)">✏️</div>
+            <div class="tool" title="Erase (Phase 5)">🧽</div>
+            <div class="tool" title="Layers (Phase 5)">🧩</div>
+            <div class="tool" title="Audio (Phase 7)">🎵</div>
+            <div class="tool" title="Video (Phase 6)">🎬</div>
+          </div>
+        `;
+      }
+    }
+    customElements.define("tool-box", ToolBox);
+
+    class CanvasStage extends HTMLElement {
+      connectedCallback(){
+        this.render();
+        window.addEventListener("resize", () => this.fitCanvas(), { passive:true });
+      }
+
+      render(){
+        this.innerHTML = `
+          <div class="stage">
+            <canvas class="stage__canvas"></canvas>
+            <div class="stage__hint">
+              Phase 1 جاهز ✅<br/>
+              هنا ستكون منطقة Canvas/Preview. (الرسم/التحريك في مرحلة 5، الفيديو في مرحلة 6)
+            </div>
+          </div>
+        `;
+        this.canvas = this.querySelector("canvas");
+        this.ctx = this.canvas.getContext("2d", { alpha:false });
+        this.fitCanvas();
+        this.drawPlaceholder();
+      }
+
+      fitCanvas(){
+        // Canvas يطابق حجم الحاوية مع مراعاة DPI
+        const rect = this.canvas.getBoundingClientRect();
+        const dpr = Math.max(1, window.devicePixelRatio || 1);
+
+        const w = Math.max(1, Math.floor(rect.width * dpr));
+        const h = Math.max(1, Math.floor(rect.height * dpr));
+
+        if(this.canvas.width !== w || this.canvas.height !== h){
+          this.canvas.width = w;
+          this.canvas.height = h;
+          this.drawPlaceholder();
+        }
+      }
+
+      drawPlaceholder(){
+        const { width:w, height:h } = this.canvas;
+        const ctx = this.ctx;
+
+        // خلفية بسيطة
+        ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--panel2").trim() || "#0f1520";
+        ctx.fillRect(0,0,w,h);
+
+        // Grid خفيف (Preview)
+        ctx.globalAlpha = 0.25;
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = 1;
+
+        const step = Math.max(24, Math.floor(Math.min(w,h)/14));
+        for(let x=0; x<w; x+=step){
+          ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,h); ctx.stroke();
+        }
+        for(let y=0; y<h; y+=step){
+          ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(w,y); ctx.stroke();
+        }
+        ctx.globalAlpha = 1;
+
+        // عنوان
+        ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--text").trim() || "#e8eef7";
+        ctx.font = `${Math.floor(Math.min(w,h)/18)}px system-ui`;
+        ctx.fillText("Canvas / Preview", 24, 52);
+
+        ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--muted").trim() || "#9aa7b8";
+        ctx.font = `${Math.floor(Math.min(w,h)/32)}px system-ui`;
+        ctx.fillText("Phase 1: UI Skeleton + Architecture Base", 24, 84);
+      }
+    }
+    customElements.define("canvas-stage", CanvasStage);
+
+    class TimeLine extends HTMLElement {
+      connectedCallback(){
+        this.render();
+        this._unsub = store.subscribe(() => this.render());
+        this.attachScrubInteractions();
+      }
+      disconnectedCallback(){ this._unsub?.(); }
+
+      render(){
+        const s = store.getState();
+        this.innerHTML = `
+          <div class="timeline__inner">
+            <div class="timeline__box">
+              <div class="label">الزمن</div>
+              <div class="value">${formatMs(s.timeline.currentTimeMs)}</div>
+              <div class="label">FPS</div>
+              <div class="value">${s.timeline.fps}</div>
+            </div>
+
+            <div class="timeline__box timeline__center" id="scrubArea" aria-label="Timeline">
+              <div class="ticks"></div>
+              <div class="scrub" id="scrub"></div>
+            </div>
+
+            <div class="timeline__box">
+              <div class="label">تشغيل</div>
+              <button class="btn" id="btnPlay">${s.timeline.isPlaying ? "⏸︎ إيقاف" : "▶︎ تشغيل"}</button>
+              <div class="label">ملاحظة</div>
+              <div class="label">التحكم الكامل بالمسارات في مرحلة 4</div>
+            </div>
+          </div>
+        `;
+
+        this.querySelector("#btnPlay").onclick = () => {
+          store.setState({ timeline: { ...store.getState().timeline, isPlaying: !store.getState().timeline.isPlaying }});
+          store.bus.emit("toast", "Playback Engine سيتم تنفيذه لاحقاً (Phase 4/5/6).");
+        };
+      }
+
+      attachScrubInteractions(){
+        // في Phase 1: Scrub بسيط لتغيير الوقت (بدون مسارات)
+        this.addEventListener("pointerdown", (e) => {
+          const area = this.querySelector("#scrubArea");
+          if(!area) return;
+          const rect = area.getBoundingClientRect();
+          if(e.clientY < rect.top || e.clientY > rect.bottom) return;
+
+          area.setPointerCapture?.(e.pointerId);
+          const move = (ev) => {
+            const x = clamp(ev.clientX - rect.left, 0, rect.width);
+            const pct = rect.width ? x / rect.width : 0;
+            const ms = Math.floor(pct * 10_000); // 0..10s placeholder
+            const st = store.getState();
+            store.setState({ timeline: { ...st.timeline, currentTimeMs: ms }});
+            const scrub = this.querySelector("#scrub");
+            if(scrub) scrub.style.left = (pct * 100) + "%";
+          };
+          const up = () => {
+            window.removeEventListener("pointermove", move);
+            window.removeEventListener("pointerup", up);
+          };
+
+          window.addEventListener("pointermove", move, { passive:true });
+          window.addEventListener("pointerup", up, { passive:true });
+
+          move(e);
+        }, { passive:true });
+      }
+    }
+    customElements.define("time-line", TimeLine);
+
+    /* =========================
+       Toast (simple)
+       ========================= */
+    const toastEl = document.createElement("div");
+    toastEl.style.cssText = `
+      position: fixed;
+      left: 10px;
+      right: 10px;
+      bottom: calc(10px + var(--safe-bottom));
+      padding: 10px 12px;
+      border-radius: 14px;
+      border: 1px solid var(--border);
+      background: rgba(0,0,0,.35);
+      color: var(--text);
+      font-size: 13px;
+      opacity: 0;
+      transform: translateY(8px);
+      transition: .2s ease;
+      backdrop-filter: blur(8px);
+      pointer-events:none;
+      z-index: 50;
+      text-align: center;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    `;
+    document.body.appendChild(toastEl);
+
+    let toastTimer = null;
+    store.bus.on("toast", (msg) => {
+      clearTimeout(toastTimer);
+      toastEl.textContent = String(msg || "");
+      toastEl.style.opacity = "1";
+      toastEl.style.transform = "translateY(0)";
+      toastTimer = setTimeout(() => {
+        toastEl.style.opacity = "0";
+        toastEl.style.transform = "translateY(8px)";
+      }, 1800);
+    });
+
+    /* =========================
+       Service Worker Attempt (Single-file)
+       - قد يعمل/قد يفشل حسب المتصفح (قيود أمنية على Blob SW)
+       - إذا فشل: لا تأثير على تشغيل التطبيق
+       ========================= */
+    (async function tryRegisterServiceWorker(){
+      if(!("serviceWorker" in navigator)) return;
+
+      const swCode = `
+        const CACHE = "capflip-shell-singlefile-v1";
+        self.addEventListener("install", (e) => {
+          self.skipWaiting();
+          e.waitUntil(caches.open(CACHE));
+        });
+        self.addEventListener("activate", (e) => {
+          e.waitUntil(self.clients.claim());
+        });
+        self.addEventListener("fetch", (e) => {
+          // Single-file: نمرر الطلبات كما هي (لعدم وجود ملفات متعددة)
+          e.respondWith(fetch(e.request));
+        });
+      `;
+
+      try{
+        const blob = new Blob([swCode], { type: "text/javascript" });
+        const url = URL.createObjectURL(blob);
+        await navigator.serviceWorker.register(url);
+        store.bus.emit("toast", "Service Worker: محاولة تسجيل (قد لا تعمل بكل المتصفحات).");
+      } catch(err){
+        // فشل متوقع في بعض المتصفحات — نتجاهله
+        // console.warn("SW register failed:", err);
+      }
+    })();
+
+    /* =========================
+       Helpers
+       ========================= */
+    function clamp(n, a, b){ return Math.max(a, Math.min(b, n)); }
+
+    function formatMs(ms){
+      ms = Math.max(0, ms|0);
+      const s = Math.floor(ms/1000);
+      const m = Math.floor(s/60);
+      const ss = String(s%60).padStart(2,"0");
+      const mm = String(m).padStart(2,"0");
+      const t = String(ms%1000).padStart(3,"0");
+      return `${mm}:${ss}.${t}`;
+    }
+
+    function escapeHtml(str){
+      return String(str).replace(/[&<>"']/g, (m) => ({
+        "&":"&amp;",
+        "<":"&lt;",
+        ">":"&gt;",
+        '"':"&quot;",
+        "'":"&#039;"
+      }[m]));
+    }
+
+    /* =========================
+       Phase 1 Boot
+       ========================= */
+    // رسالة بداية بسيطة
+    store.bus.emit("toast", "CapFlip Phase 1 جاهز ✅");
+
+    // مثال حفظ مشروع metadata في IndexedDB (مبدئي وغير إلزامي)
+    // لن يطلب منك أي شيء، فقط يسجل "آخر مشروع" عند الإنشاء.
+    store.bus.on("ui:newProject", async () => {
+      const s = store.getState();
+      try{
+        await IDB.put("projects", {
+          id: s.project.id,
+          name: s.project.name,
+          updatedAt: Date.now()
+        });
+      } catch(_){}
+    });
+  </script>
+</body>
+</html>
